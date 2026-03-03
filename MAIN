@@ -1,24 +1,37 @@
-const webhooks = ["YOUR_WEBHOOK_HERE"];
+/* ===========================
+   CONFIGURATION
+=========================== */
 
-const title = "Form Submission";
-const avatarImage = "";
-const shortDescription = "";
+const webhooks = ["YOUR_MAIN_WEBHOOK"];
+const staffWebhook = ""; // Optional staff log webhook
+
+const title = "New Form Submission";
 const colour = "#2F3136";
 const mention = "";
-const type = "EMBED";
+const avatarImage = "";
 
 const footerText = "Submitted via Google Forms";
 const footerIcon = "";
 const authorName = "";
 const authorIcon = "";
 const authorURL = "";
+
 const maxFieldsPerEmbed = 10;
-const splitEmbeds = true;
+const autoThread = false; // Creates thread per submission (if supported)
+
+/* ===========================
+   BONUS FEATURES
+=========================== */
 
 const bonusFeatures = {
+  convert2Mention: true,
   convert2Link: true,
-  convert2Mention: true
+  autoColorByAnswer: false // If enabled, changes colour based on keywords
 };
+
+/* ===========================
+   FETCH LATEST RESPONSE
+=========================== */
 
 const form = FormApp.getActiveForm();
 const responses = form.getResponses();
@@ -26,43 +39,43 @@ const latest = responses[responses.length - 1];
 
 if (!latest) throw "No responses found.";
 
-const response = latest.getItemResponses();
+const items = latest.getItemResponses();
+
+/* ===========================
+   UTILITIES
+=========================== */
+
+function safeToString(value) {
+  if (value === null || value === undefined) return null;
+
+  if (Array.isArray(value)) value = value.join(", ");
+  if (value instanceof Date) value = value.toISOString();
+
+  return String(value);
+}
 
 function formatValue(value) {
+  value = safeToString(value);
   if (!value) return null;
 
-  // Better Discord ID detection (17–20 digits)
-  if (
-    bonusFeatures.convert2Mention &&
-    /^[0-9]{17,20}$/.test(value)
-  ) {
+  value = value.trim();
+
+  // Discord ID detection
+  if (bonusFeatures.convert2Mention && /^[0-9]{17,20}$/.test(value)) {
     return `<@${value}>`;
   }
 
   // Link detection
-  const linkRegex = /(https?:\/\/[^\s]+)/g;
-  if (bonusFeatures.convert2Link && linkRegex.test(value)) {
-    return value.replace(linkRegex, "<$1>");
+  if (bonusFeatures.convert2Link) {
+    const linkRegex = /(https?:\/\/[^\s]+)/g;
+    if (linkRegex.test(value)) {
+      return value.replace(linkRegex, "<$1>");
+    }
   }
 
   return value;
 }
 
-let fields = [];
-
-response.forEach(item => {
-  const question = item.getItem().getTitle();
-  const answer = formatValue(item.getResponse());
-  if (!answer) return;
-
-  fields.push({
-    name: question.substring(0, 256),
-    value: answer.substring(0, 1024),
-    inline: false
-  });
-});
-
-// CHARACTER SAFETY CHECK
 function chunkArray(arr, size) {
   const chunks = [];
   for (let i = 0; i < arr.length; i += size) {
@@ -71,27 +84,96 @@ function chunkArray(arr, size) {
   return chunks;
 }
 
-function sendEmbeds() {
+/* ===========================
+   SECTION GROUPING
+=========================== */
 
-  const embedChunks = splitEmbeds
-    ? chunkArray(fields, maxFieldsPerEmbed)
-    : [fields];
+let applicantSection = [];
+let experienceSection = [];
+let otherSection = [];
 
-  const embeds = embedChunks.map((chunk, index) => ({
-    title: index === 0 ? (title || form.getTitle()) : `${title} (Continued)`,
-    description: index === 0 && shortDescription ? shortDescription : null,
-    fields: chunk,
-    thumbnail: avatarImage ? { url: avatarImage } : null,
-    footer: footerText ? { text: footerText, icon_url: footerIcon || null } : null,
-    author: authorName ? {
-      name: authorName,
-      icon_url: authorIcon || null,
-      url: authorURL || null
-    } : null,
-    color: colour ? parseInt(colour.replace("#", ""), 16) : 3092790,
-    timestamp: new Date().toISOString()
-  }));
+items.forEach(item => {
+  const question = safeToString(item.getItem().getTitle());
+  let answer = formatValue(item.getResponse());
+  if (!answer) return;
 
+  const field = {
+    name: question.substring(0, 256),
+    value: answer.substring(0, 1024),
+    inline: false
+  };
+
+  // Auto grouping by keywords (customize freely)
+  if (/name|discord|age|id/i.test(question)) {
+    applicantSection.push(field);
+  } 
+  else if (/experience|history|background|skills/i.test(question)) {
+    experienceSection.push(field);
+  } 
+  else {
+    otherSection.push(field);
+  }
+});
+
+/* ===========================
+   AUTO COLOR LOGIC
+=========================== */
+
+let finalColor = parseInt(colour.replace("#", ""), 16);
+
+if (bonusFeatures.autoColorByAnswer) {
+  const fullText = JSON.stringify(items).toLowerCase();
+  if (fullText.includes("deny")) finalColor = 15158332; // red
+  if (fullText.includes("approve")) finalColor = 3066993; // green
+}
+
+/* ===========================
+   BUILD EMBEDS
+=========================== */
+
+let allSections = [
+  { title: "Applicant Information", fields: applicantSection },
+  { title: "Experience / Background", fields: experienceSection },
+  { title: "Additional Information", fields: otherSection }
+];
+
+let embeds = [];
+
+allSections.forEach(section => {
+  if (section.fields.length === 0) return;
+
+  const chunks = chunkArray(section.fields, maxFieldsPerEmbed);
+
+  chunks.forEach((chunk, index) => {
+    embeds.push({
+      title: section.title + (index > 0 ? " (Continued)" : ""),
+      fields: chunk,
+      color: finalColor,
+      thumbnail: avatarImage ? { url: avatarImage } : null,
+      footer: footerText ? { text: footerText, icon_url: footerIcon || null } : null,
+      author: authorName ? {
+        name: authorName,
+        icon_url: authorIcon || null,
+        url: authorURL || null
+      } : null,
+      timestamp: new Date().toISOString()
+    });
+  });
+});
+
+/* ===========================
+   DISCORD LIMIT SAFETY
+=========================== */
+
+if (embeds.length > 10) {
+  throw "Too many embeds generated. Reduce form size.";
+}
+
+/* ===========================
+   SEND TO DISCORD
+=========================== */
+
+function sendWebhook(hookURL) {
   const payload = {
     content: mention || "",
     embeds: embeds
@@ -104,40 +186,35 @@ function sendEmbeds() {
     muteHttpExceptions: true
   };
 
-  webhooks.forEach(hook => {
-    UrlFetchApp.fetch(hook, options);
-  });
+  const response = UrlFetchApp.fetch(hookURL, options);
+
+  return response;
 }
 
-function sendText() {
-  let textContent = `${mention ? mention + "\n" : ""}`;
-  textContent += `**${title || form.getTitle()}**\n\n`;
+// Send to main webhook
+webhooks.forEach(hook => {
+  const res = sendWebhook(hook);
 
-  fields.forEach(field => {
-    textContent += `**${field.name}**\n${field.value}\n\n`;
-  });
+  // Optional thread creation
+  if (autoThread) {
+    const message = JSON.parse(res.getContentText());
+    if (message.id) {
+      UrlFetchApp.fetch(
+        `${hook}/messages/${message.id}/threads`,
+        {
+          method: "post",
+          contentType: "application/json",
+          payload: JSON.stringify({
+            name: "Submission Discussion",
+            auto_archive_duration: 1440
+          })
+        }
+      );
+    }
+  }
+});
 
-  if (textContent.length > 2000)
-    textContent = textContent.substring(0, 1990) + "...";
-
-  const payload = {
-    content: textContent
-  };
-
-  const options = {
-    method: "post",
-    contentType: "application/json",
-    payload: JSON.stringify(payload),
-    muteHttpExceptions: true
-  };
-
-  webhooks.forEach(hook => {
-    UrlFetchApp.fetch(hook, options);
-  });
-}
-
-if (type.toUpperCase() === "TEXT") {
-  sendText();
-} else {
-  sendEmbeds();
+// Optional staff log
+if (staffWebhook) {
+  sendWebhook(staffWebhook);
 }
